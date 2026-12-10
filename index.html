@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>顔合成</title>
+<meta name="claude:search" content="スマホやパソコンのブラウザで2枚の写真を選び、1枚目の顔を2枚目の写真の顔部分に合成するツール。顔の検出と合成は端末の中だけで行われ、写真は外部に送られない。暗い暗室風の画面に2つの写真枠と大きな仕上がり画像が並び、なじませ具合や色補正を調整できる。フェイススワップ、顔交換アプリの一種。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 落ち着いた道具。説明は短く、手元の写真が主役。
+   IDEA: 暗室の作業台。2枚のネガを並べ、引き伸ばし機で1枚に焼く。
+   PICTURE: 2つの写真スロットと、大きな仕上がり画像そのもの。
+   COLOUR and TYPE: 暗室の黒(#151311)/印画紙の白、セーフライトの赤を一点だけ。Zen Kaku Gothic New。
+   LAYOUT: 上に2枚の入力を横並び、その下に結果を全幅。600px以下でも2枚は横並びのまま。 */
+:root{color-scheme:light dark;--bg:light-dark(#f4f1ec,#151311);--panel:light-dark(#fff,#1f1c19);--ink:light-dark(#1b1916,#efe9e0);--mute:light-dark(#6b645b,#a39a8e);--line:light-dark(#ddd6cc,#36312b);--red:#d6402b;--redink:#fff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Zen Kaku Gothic New","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+main{max-width:960px;margin:0 auto;padding:clamp(18px,4vw,40px) max(4vw,14px) 48px}
+h1{font-size:clamp(28px,6vw,40px);line-height:1.1;margin:0 0 6px;text-wrap:balance}
+.lead{margin:0 0 20px;color:var(--mute);font-size:15px}
+.slots{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.slot{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;aspect-ratio:3/4;max-height:420px;width:100%;border:1.5px dashed var(--line);border-radius:14px;background:var(--panel);cursor:pointer;overflow:hidden;text-align:center;padding:10px}
+.slot:focus-within{outline:3px solid var(--red);outline-offset:2px}
+.slot input{position:absolute;inset:0;opacity:0;cursor:pointer;font-size:16px}
+.slot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.slot .n{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--ink);color:var(--bg);font-weight:700;margin-bottom:8px}
+.slot b{font-size:16px}.slot small{color:var(--mute);font-size:13px}
+.slot.has{border-style:solid}
+.slot .tag{position:absolute;left:8px;top:8px;z-index:1;background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:2px 10px;border-radius:99px;pointer-events:none}
+.go{display:block;width:100%;margin:16px 0 0;min-height:52px;border:0;border-radius:12px;background:var(--red);color:var(--redink);font:700 17px/1 inherit;cursor:pointer}
+.go:disabled{opacity:.45;cursor:default}
+.go:focus-visible,button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.status{min-height:24px;margin:10px 0 0;font-size:14px;color:var(--mute)}
+.status.err{color:var(--red)}
+.bar{height:4px;border-radius:2px;background:var(--line);overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;width:0;background:var(--red);transition:width .2s}
+.result{margin-top:22px;display:none}
+.result.on{display:block}
+.result img{display:block;width:100%;height:auto;border-radius:14px;background:var(--panel)}
+.ctl{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 22px;margin:16px 0 0;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.ctl label{display:flex;flex-direction:column;gap:4px;font-size:14px}
+.ctl label span{display:flex;justify-content:space-between}
+.ctl output{color:var(--mute);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:32px;accent-color:var(--red)}
+.chk{flex-direction:row!important;align-items:center;gap:10px!important;min-height:44px}
+.chk input{width:22px;height:22px;accent-color:var(--red)}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;align-items:center}
+.btn{min-height:44px;padding:0 18px;border:1.5px solid var(--ink);border-radius:10px;background:transparent;color:var(--ink);font:700 15px inherit;cursor:pointer}
+.hint{font-size:13px;color:var(--mute);margin:0}
+.note{margin-top:30px;font-size:13px;color:var(--mute);border-top:1px solid var(--line);padding-top:14px}
+.note p{margin:0 0 6px}
+@media (prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>顔合成</h1>
+  <p class="lead">1枚目の顔を切り出して、2枚目の写真の顔に合成します。処理はこの端末の中だけで行い、写真はどこにも送信しません。</p>
+
+  <div class="slots">
+    <label class="slot" id="s1"><input type="file" accept="image/*" id="f1" aria-label="顔の写真を選ぶ">
+      <span class="n">1</span><b>顔の写真</b><small>この顔を使います</small></label>
+    <label class="slot" id="s2"><input type="file" accept="image/*" id="f2" aria-label="合成先の写真を選ぶ">
+      <span class="n">2</span><b>合成先の写真</b><small>ここの顔を置き換えます</small></label>
+  </div>
+
+  <button class="go" id="go" disabled>合成する</button>
+  <div class="status" id="st" role="status">準備中…</div>
+  <div class="bar" id="bar"><i id="barI"></i></div>
+
+  <section class="result" id="res">
+    <img id="out" alt="合成結果">
+    <div class="ctl">
+      <label><span>なじませ幅 <output id="vFe"></output></span><input type="range" id="fe" min="0" max="30" value="10"></label>
+      <label><span>顔の濃さ <output id="vOp"></output></span><input type="range" id="op" min="30" max="100" value="100"></label>
+      <label><span>顔の範囲 <output id="vSh"></output></span><input type="range" id="sh" min="80" max="105" value="95"></label>
+      <label class="chk"><input type="checkbox" id="cc" checked>肌の色を合成先に合わせる</label>
+    </div>
+    <div class="row">
+      <button class="btn" id="save" hidden>画像を保存</button>
+      <p class="hint" id="saveHint">画像を長押しすると保存できます。</p>
+    </div>
+  </section>
+
+  <div class="note">
+    <p>正面を向いた、顔がはっきり写った写真ほどきれいに仕上がります。合成先に顔が複数あれば、すべての顔を置き換えます。</p>
+    <p>他人の写真を使うときは、本人の許可を取ってください。</p>
+  </div>
+</main>
+
+<script src="./delaunator.min.js"></script>
+<script type="module">
+import { FaceLandmarker } from "./vision_bundle.mjs";
+{
+const $ = id => document.getElementById(id);
+const st = $("st"), bar = $("bar"), barI = $("barI");
+const say = (t, err) => { st.textContent = t; st.classList.toggle("err", !!err); };
+const MAXS = 1400, MAXD = 1800;
+let lm = null, srcC = null, dstC = null, srcPts = null, dstFaces = null, triCache = null;
+
+async function fetchBytes(url, onp) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(url + " " + r.status);
+  const total = +r.headers.get("Content-Length") || 0;
+  const rd = r.body.getReader(); const parts = []; let got = 0;
+  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; onp(got, total); }
+  const out = new Uint8Array(got); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+async function init() {
+  const base = new URL("./", location.href).href;
+  const sizes = { w: 14665716, m: 3758596 }; let gw = 0, gm = 0;
+  const upd = () => { const p = (gw + gm) / (sizes.w + sizes.m); barI.style.width = Math.min(100, p * 100) + "%";
+    say(`顔検出モデルを読み込み中… ${((gw + gm) / 1048576).toFixed(1)} / ${((sizes.w + sizes.m) / 1048576).toFixed(1)} MB`); };
+  // wasm を先に取得してキャッシュに載せ、進み具合を表示する
+  const [, model] = await Promise.all([
+    fetchBytes(base + "vision_wasm_internal.wasm", g => { gw = g; upd(); }),
+    fetchBytes("./face_landmarker.task", g => { gm = g; upd(); })
+  ]);
+  say("初期化中…");
+  lm = await FaceLandmarker.createFromOptions(
+    { wasmLoaderPath: base + "vision_wasm_internal.js", wasmBinaryPath: base + "vision_wasm_internal.wasm" },
+    { baseOptions: { modelAssetBuffer: model, delegate: "CPU" }, runningMode: "IMAGE", numFaces: 6 });
+  bar.style.display = "none";
+  say("写真を2枚選んでください。");
+  refresh();
+}
+
+function loadImage(file) {
+  return new Promise((ok, ng) => { const u = URL.createObjectURL(file); const im = new Image();
+    im.onload = () => ok({ im, u }); im.onerror = () => ng(new Error("画像を読み込めません")); im.src = u; });
+}
+function toCanvas(im, max) {
+  const s = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+  const c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
+  c.getContext("2d").drawImage(im, 0, 0, c.width, c.height); return c;
+}
+function faces(c) {
+  const r = lm.detect(c); const W = c.width, H = c.height;
+  return (r.faceLandmarks || []).map(f => f.slice(0, 468).map(p => [p.x * W, p.y * H]))
+    .sort((a, b) => area(b) - area(a));
+}
+function area(p) { let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const [x, y] of p) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return (x1 - x0) * (y1 - y0); }
+
+async function pick(n, file) {
+  if (!file) return;
+  const slot = $("s" + n);
+  try {
+    const { im, u } = await loadImage(file);
+    let img = slot.querySelector("img"); if (!img) { img = document.createElement("img"); slot.appendChild(img); }
+    img.src = u; img.alt = n === 1 ? "顔の写真" : "合成先の写真"; slot.classList.add("has");
+    let tag = slot.querySelector(".tag"); if (!tag) { tag = document.createElement("span"); tag.className = "tag"; slot.appendChild(tag); }
+    tag.textContent = n === 1 ? "1 顔" : "2 合成先";
+    if (n === 1) { srcC = toCanvas(im, MAXS); srcPts = null; } else { dstC = toCanvas(im, MAXD); dstFaces = null; }
+    $("res").classList.remove("on");
+  } catch (e) { say(e.message, true); }
+  refresh();
+}
+function refresh() { $("go").disabled = !(lm && srcC && dstC); if (lm && srcC && dstC) say("「合成する」を押してください。"); }
+
+$("f1").addEventListener("change", e => pick(1, e.target.files[0]));
+$("f2").addEventListener("change", e => pick(2, e.target.files[0]));
+
+$("go").addEventListener("click", async () => {
+  $("go").disabled = true; say("顔を探しています…");
+  await new Promise(r => setTimeout(r, 30));
+  try {
+    if (!srcPts) { const f = faces(srcC); if (!f.length) throw new Error("1枚目の写真で顔が見つかりませんでした。"); srcPts = f[0]; }
+    if (!dstFaces) { dstFaces = faces(dstC); if (!dstFaces.length) throw new Error("2枚目の写真で顔が見つかりませんでした。"); }
+    triCache = null;
+    await render();
+    say(`${dstFaces.length}個の顔を合成しました。下のスライダーで仕上がりを調整できます。`);
+    $("res").classList.add("on");
+    $("res").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth", block: "start" });
+  } catch (e) { say(e.message, true); }
+  $("go").disabled = false;
+});
+
+// 3点→3点のアフィン変換 (canvas の setTransform 用)
+function affine(s, d) {
+  const [[x0, y0], [x1, y1], [x2, y2]] = s, [[u0, v0], [u1, v1], [u2, v2]] = d;
+  const den = x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1); if (Math.abs(den) < 1e-6) return null;
+  const a = (u0 * (y1 - y2) + u1 * (y2 - y0) + u2 * (y0 - y1)) / den;
+  const c = (u0 * (x2 - x1) + u1 * (x0 - x2) + u2 * (x1 - x0)) / den;
+  const e = (u0 * (x1 * y2 - x2 * y1) + u1 * (x2 * y0 - x0 * y2) + u2 * (x0 * y1 - x1 * y0)) / den;
+  const b = (v0 * (y1 - y2) + v1 * (y2 - y0) + v2 * (y0 - y1)) / den;
+  const d2 = (v0 * (x2 - x1) + v1 * (x0 - x2) + v2 * (x1 - x0)) / den;
+  const f = (v0 * (x1 * y2 - x2 * y1) + v1 * (x2 * y0 - x0 * y2) + v2 * (x0 * y1 - x1 * y0)) / den;
+  return [a, b, c, d2, e, f];
+}
+
+function swapOne(out, dp, opt) {
+  const W = out.width, H = out.height;
+  const dl = Delaunator.from(dp); const t = dl.triangles;
+  // 1) 1枚目の顔を三角形ごとに2枚目の顔の形へ変形
+  const wc = document.createElement("canvas"); wc.width = W; wc.height = H; const w = wc.getContext("2d");
+  for (let i = 0; i < t.length; i += 3) {
+    const ids = [t[i], t[i + 1], t[i + 2]]; const D = ids.map(k => dp[k]), S = ids.map(k => srcPts[k]);
+    const m = affine(S, D); if (!m) continue;
+    const cx = (D[0][0] + D[1][0] + D[2][0]) / 3, cy = (D[0][1] + D[1][1] + D[2][1]) / 3;
+    w.save(); w.beginPath();
+    D.forEach(([x, y], j) => { const dx = x - cx, dy = y - cy, L = Math.hypot(dx, dy) || 1, k = (L + 0.8) / L; j ? w.lineTo(cx + dx * k, cy + dy * k) : w.moveTo(cx + dx * k, cy + dy * k); });
+    w.closePath(); w.clip(); w.setTransform(...m); w.drawImage(srcC, 0, 0); w.restore();
+  }
+  // 2) 顔の輪郭(凸包)を少し内側に縮めたマスクを、ぼかして作る
+  const hull = Array.from(dl.hull, k => dp[k]);
+  const hx = hull.reduce((s, p) => s + p[0], 0) / hull.length, hy = hull.reduce((s, p) => s + p[1], 0) / hull.length;
+  const k = opt.shrink, fw = Math.sqrt(area(dp));
+  const blur = fw * opt.feather / 100;
+  const mc = document.createElement("canvas"); mc.width = W; mc.height = H; const m = mc.getContext("2d");
+  m.beginPath(); hull.forEach(([x, y], j) => { const X = hx + (x - hx) * k - W * 2, Y = hy + (y - hy) * k; j ? m.lineTo(X, Y) : m.moveTo(X, Y); });
+  m.closePath(); m.fillStyle = "#fff";
+  if (blur > 0.5) { m.shadowColor = "#fff"; m.shadowBlur = blur; m.shadowOffsetX = W * 2; m.fill(); }
+  else { m.translate(W * 2, 0); m.fill(); }
+  // 3) 肌の色を合成先に合わせる (マスク内の平均・標準偏差を揃える)
+  if (opt.color) colorMatch(wc, out, mc, hull);
+  // 4) マスクで切り抜いて重ねる
+  w.globalCompositeOperation = "destination-in"; w.drawImage(mc, 0, 0); w.globalCompositeOperation = "source-over";
+  const o = out.getContext("2d"); o.globalAlpha = opt.opacity; o.drawImage(wc, 0, 0); o.globalAlpha = 1;
+}
+
+function colorMatch(wc, ref, mc, hull) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const [x, y] of hull) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(wc.width, Math.ceil(x1)); y1 = Math.min(wc.height, Math.ceil(y1));
+  const bw = x1 - x0, bh = y1 - y0; if (bw < 2 || bh < 2) return;
+  const wctx = wc.getContext("2d");
+  const A = wctx.getImageData(x0, y0, bw, bh), B = ref.getContext("2d").getImageData(x0, y0, bw, bh), M = mc.getContext("2d").getImageData(x0, y0, bw, bh).data;
+  const s = [0, 0, 0, 0, 0, 0], r = [0, 0, 0, 0, 0, 0]; let n = 0;
+  for (let i = 0; i < M.length; i += 4) if (M[i + 3] > 250) { n++; for (let c = 0; c < 3; c++) { const a = A.data[i + c], b = B.data[i + c]; s[c] += a; s[c + 3] += a * a; r[c] += b; r[c + 3] += b * b; } }
+  if (n < 50) return;
+  const k = [0, 1, 2].map(c => { const ms = s[c] / n, mr = r[c] / n, ss = Math.sqrt(Math.max(1, s[c + 3] / n - ms * ms)), sr = Math.sqrt(Math.max(1, r[c + 3] / n - mr * mr));
+    return [ms, mr, Math.min(2, Math.max(.5, sr / ss))]; });
+  const d = A.data; for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) d[i + c] = (d[i + c] - k[c][0]) * k[c][2] + k[c][1];
+  wctx.putImageData(A, x0, y0);
+}
+
+async function render() {
+  const opt = { feather: +$("fe").value, opacity: $("op").value / 100, shrink: $("sh").value / 100, color: $("cc").checked };
+  $("vFe").textContent = opt.feather; $("vOp").textContent = $("op").value + "%"; $("vSh").textContent = $("sh").value + "%";
+  const out = document.createElement("canvas"); out.width = dstC.width; out.height = dstC.height;
+  out.getContext("2d").drawImage(dstC, 0, 0);
+  for (const dp of dstFaces) swapOne(out, dp, opt);
+  const blob = await new Promise(r => out.toBlob(r, "image/jpeg", 0.92));
+  const img = $("out"); if (img.dataset.u) URL.revokeObjectURL(img.dataset.u);
+  img.dataset.u = URL.createObjectURL(blob); img.src = img.dataset.u; lastBlob = blob;
+}
+let lastBlob = null, pending = false;
+for (const id of ["fe", "op", "sh", "cc"]) $(id).addEventListener("input", async () => {
+  if (!dstFaces || pending) return; pending = true; requestAnimationFrame(async () => { await render(); pending = false; });
+});
+
+// 保存ボタン (使える環境のみ表示)
+window.claude?.use?.("downloads").then(dl => {
+  if (!dl) return; $("save").hidden = false; $("saveHint").textContent = "または画像を長押しして保存できます。";
+  $("save").addEventListener("click", async () => {
+    if (!lastBlob) return;
+    try { await dl.save({ filename: "face-swap.jpg", data: lastBlob }); } catch { say("保存できませんでした。画像を長押しして保存してください。", true); }
+  });
+}).catch(() => {});
+
+init().catch(e => { bar.style.display = "none"; say("読み込みに失敗しました: " + e.message, true); });
+}
+</script>
+</body>
+</html>
