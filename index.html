@@ -53,6 +53,14 @@ input[type=range]{width:100%;height:32px;accent-color:var(--red)}
 .note p{margin:0 0 6px}
 @media (prefers-reduced-motion:reduce){.bar i{transition:none}}
 </style>
+<style>
+.parts{grid-column:1/-1;border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.parts legend{font-size:14px;margin-bottom:6px;padding:0}
+.chip{position:relative;display:inline-flex!important;flex-direction:row!important;align-items:center;min-height:44px;padding:0 16px;border:1.5px solid var(--line);border-radius:99px;cursor:pointer;font-size:15px!important}
+.chip input{position:absolute;opacity:0;width:1px;height:1px}
+.chip:has(input:checked){background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chip:has(input:focus-visible){outline:3px solid var(--red);outline-offset:2px}
+</style>
 </head>
 <body>
 <main>
@@ -73,10 +81,16 @@ input[type=range]{width:100%;height:32px;accent-color:var(--red)}
   <section class="result" id="res">
     <img id="out" alt="合成結果">
     <div class="ctl">
-      <label><span>なじませ幅 <output id="vFe"></output></span><input type="range" id="fe" min="0" max="30" value="10"></label>
-      <label><span>顔の濃さ <output id="vOp"></output></span><input type="range" id="op" min="30" max="100" value="100"></label>
-      <label><span>顔の範囲 <output id="vSh"></output></span><input type="range" id="sh" min="80" max="105" value="95"></label>
-      <label class="chk"><input type="checkbox" id="cc" checked>肌の色を合成先に合わせる</label>
+      <fieldset class="parts"><legend>合成するパーツ</legend>
+        <label class="chip"><input type="checkbox" id="pEye" checked>目・眉</label>
+        <label class="chip"><input type="checkbox" id="pNose" checked>鼻</label>
+        <label class="chip"><input type="checkbox" id="pMouth" checked>口</label>
+        <label class="chip"><input type="checkbox" id="pSkin">頬・あごの肌まで</label>
+      </fieldset>
+      <label><span>なじませ幅 <output id="vFe"></output></span><input type="range" id="fe" min="0" max="40" value="12"></label>
+      <label><span>パーツの濃さ <output id="vOp"></output></span><input type="range" id="op" min="30" max="100" value="100"></label>
+      <label class="chk"><input type="checkbox" id="cc" checked>明るさと肌の色を合成先に合わせる</label>
+      <label class="chk"><input type="checkbox" id="km" checked>開いた口の中(歯など)は合成先を残す</label>
     </div>
     <div class="row">
       <button class="btn" id="save" hidden>画像を保存</button>
@@ -85,10 +99,11 @@ input[type=range]{width:100%;height:32px;accent-color:var(--red)}
   </section>
 
   <div class="note">
-    <p>正面を向いた、顔がはっきり写った写真ほどきれいに仕上がります。合成先に顔が複数あれば、すべての顔を置き換えます。</p>
+    <p>目・鼻・口などのパーツを、合成先の顔の形と向きに合わせて変形し、明るさや肌の色を合成先になじませて合成します。正面を向いた、顔がはっきり写った写真ほどきれいに仕上がります。合成先に顔が複数あれば、すべての顔を置き換えます。</p>
     <p>他人の写真を使うときは、本人の許可を取ってください。</p>
   </div>
 </main>
+
 
 <script src="./delaunator.min.js"></script>
 <script type="module">
@@ -98,27 +113,39 @@ const $ = id => document.getElementById(id);
 const st = $("st"), bar = $("bar"), barI = $("barI");
 const say = (t, err) => { st.textContent = t; st.classList.toggle("err", !!err); };
 const MAXS = 1400, MAXD = 1800;
-let lm = null, srcC = null, dstC = null, srcPts = null, dstFaces = null, triCache = null;
+let lm = null, srcC = null, dstC = null, srcPts = null, dstFaces = null;
+
+// MediaPipe 顔メッシュの標準三角形 (852枚)。両画像で同じ三角形を使うので形が崩れにくい
+const TESS = FaceLandmarker.FACE_LANDMARKS_TESSELATION;
+const TRIS = []; for (let i = 0; i < TESS.length; i += 3) TRIS.push([TESS[i].start, TESS[i + 1].start, TESS[i + 2].start]);
+
+// パーツごとのランドマーク番号
+const P = {
+  eyeL: [33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246, 70,63,105,66,107,55,65,52,53,46],
+  eyeR: [362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398, 300,293,334,296,336,285,295,282,283,276],
+  nose: [168,6,197,195,5,4,1,19,94,2,64,98,97,326,327,294,278,48,115,220,45,275,440,344,129,358],
+  mouth: [61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185],
+  inner: [78,95,88,178,87,14,317,402,318,324,308,415,310,311,312,13,82,81,80,191],
+  oval: [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109]
+};
 
 async function fetchBytes(url, onp) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(url + " " + r.status);
-  const total = +r.headers.get("Content-Length") || 0;
   const rd = r.body.getReader(); const parts = []; let got = 0;
-  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; onp(got, total); }
+  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; onp(got); }
   const out = new Uint8Array(got); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
   return out;
 }
 
 async function init() {
   const base = new URL("./", location.href).href;
-  const sizes = { w: 14665716, m: 3758596 }; let gw = 0, gm = 0;
-  const upd = () => { const p = (gw + gm) / (sizes.w + sizes.m); barI.style.width = Math.min(100, p * 100) + "%";
-    say(`顔検出モデルを読み込み中… ${((gw + gm) / 1048576).toFixed(1)} / ${((sizes.w + sizes.m) / 1048576).toFixed(1)} MB`); };
-  // wasm を先に取得してキャッシュに載せ、進み具合を表示する
+  const total = 14665716 + 3758596; let gw = 0, gm = 0;
+  const upd = () => { barI.style.width = Math.min(100, (gw + gm) / total * 100) + "%";
+    say(`顔検出モデルを読み込み中… ${((gw + gm) / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`); };
   const [, model] = await Promise.all([
     fetchBytes(base + "vision_wasm_internal.wasm", g => { gw = g; upd(); }),
-    fetchBytes("./face_landmarker.task", g => { gm = g; upd(); })
+    fetchBytes(base + "face_landmarker.task", g => { gm = g; upd(); })
   ]);
   say("初期化中…");
   lm = await FaceLandmarker.createFromOptions(
@@ -136,14 +163,15 @@ function loadImage(file) {
 function toCanvas(im, max) {
   const s = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
   const c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
-  c.getContext("2d").drawImage(im, 0, 0, c.width, c.height); return c;
+  c.getContext("2d", { willReadFrequently: true }).drawImage(im, 0, 0, c.width, c.height); return c;
 }
+const mk = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+function bboxOf(p) { let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const [x, y] of p) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; }
+function area(p) { const [x0, y0, x1, y1] = bboxOf(p); return (x1 - x0) * (y1 - y0); }
 function faces(c) {
   const r = lm.detect(c); const W = c.width, H = c.height;
-  return (r.faceLandmarks || []).map(f => f.slice(0, 468).map(p => [p.x * W, p.y * H]))
-    .sort((a, b) => area(b) - area(a));
+  return (r.faceLandmarks || []).map(f => f.slice(0, 468).map(p => [p.x * W, p.y * H])).sort((a, b) => area(b) - area(a));
 }
-function area(p) { let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const [x, y] of p) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return (x1 - x0) * (y1 - y0); }
 
 async function pick(n, file) {
   if (!file) return;
@@ -160,99 +188,169 @@ async function pick(n, file) {
   refresh();
 }
 function refresh() { $("go").disabled = !(lm && srcC && dstC); if (lm && srcC && dstC) say("「合成する」を押してください。"); }
-
 $("f1").addEventListener("change", e => pick(1, e.target.files[0]));
 $("f2").addEventListener("change", e => pick(2, e.target.files[0]));
 
 $("go").addEventListener("click", async () => {
-  $("go").disabled = true; say("顔を探しています…");
+  $("go").disabled = true; say("顔のパーツを探しています…");
   await new Promise(r => setTimeout(r, 30));
   try {
     if (!srcPts) { const f = faces(srcC); if (!f.length) throw new Error("1枚目の写真で顔が見つかりませんでした。"); srcPts = f[0]; }
     if (!dstFaces) { dstFaces = faces(dstC); if (!dstFaces.length) throw new Error("2枚目の写真で顔が見つかりませんでした。"); }
-    triCache = null;
+    say("合成しています…"); await new Promise(r => setTimeout(r, 30));
     await render();
-    say(`${dstFaces.length}個の顔を合成しました。下のスライダーで仕上がりを調整できます。`);
+    say(`${dstFaces.length}個の顔を合成しました。下で合成するパーツや仕上がりを調整できます。`);
     $("res").classList.add("on");
     $("res").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth", block: "start" });
-  } catch (e) { say(e.message, true); }
+  } catch (e) { say(e.message, true); console.error(e); }
   $("go").disabled = false;
 });
 
-// 3点→3点のアフィン変換 (canvas の setTransform 用)
+// ---------- 幾何 ----------
 function affine(s, d) {
   const [[x0, y0], [x1, y1], [x2, y2]] = s, [[u0, v0], [u1, v1], [u2, v2]] = d;
   const den = x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1); if (Math.abs(den) < 1e-6) return null;
-  const a = (u0 * (y1 - y2) + u1 * (y2 - y0) + u2 * (y0 - y1)) / den;
-  const c = (u0 * (x2 - x1) + u1 * (x0 - x2) + u2 * (x1 - x0)) / den;
-  const e = (u0 * (x1 * y2 - x2 * y1) + u1 * (x2 * y0 - x0 * y2) + u2 * (x0 * y1 - x1 * y0)) / den;
-  const b = (v0 * (y1 - y2) + v1 * (y2 - y0) + v2 * (y0 - y1)) / den;
-  const d2 = (v0 * (x2 - x1) + v1 * (x0 - x2) + v2 * (x1 - x0)) / den;
-  const f = (v0 * (x1 * y2 - x2 * y1) + v1 * (x2 * y0 - x0 * y2) + v2 * (x0 * y1 - x1 * y0)) / den;
-  return [a, b, c, d2, e, f];
+  const f = (a0, a1, a2) => [(a0 * (y1 - y2) + a1 * (y2 - y0) + a2 * (y0 - y1)) / den,
+    (a0 * (x2 - x1) + a1 * (x0 - x2) + a2 * (x1 - x0)) / den,
+    (a0 * (x1 * y2 - x2 * y1) + a1 * (x2 * y0 - x0 * y2) + a2 * (x0 * y1 - x1 * y0)) / den];
+  const [a, c, e] = f(u0, u1, u2), [b, d2, g] = f(v0, v1, v2);
+  return [a, b, c, d2, e, g];
+}
+function hull(pts) {
+  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const q of p) { while (lo.length > 1 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (const q of p.reverse()) { while (up.length > 1 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+function scaled(pts, k) { const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length, cy = pts.reduce((s, p) => s + p[1], 0) / pts.length; return pts.map(([x, y]) => [cx + (x - cx) * k, cy + (y - cy) * k]); }
+function poly(ctx, pts) { ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath(); }
+
+// ---------- 画像処理 (Float32, 1チャンネル) ----------
+function boxBlur(a, w, h, r) {
+  if (r < 1) return a; r = Math.round(r);
+  const t = new Float32Array(a.length), o = new Float32Array(a.length), n = 2 * r + 1;
+  for (let y = 0; y < h; y++) { const row = y * w; let s = 0;
+    for (let i = -r; i <= r; i++) s += a[row + Math.min(w - 1, Math.max(0, i))];
+    for (let x = 0; x < w; x++) { t[row + x] = s / n; s += a[row + Math.min(w - 1, x + r + 1)] - a[row + Math.max(0, x - r)]; } }
+  for (let x = 0; x < w; x++) { let s = 0;
+    for (let i = -r; i <= r; i++) s += t[Math.min(h - 1, Math.max(0, i)) * w + x];
+    for (let y = 0; y < h; y++) { o[y * w + x] = s / n; s += t[Math.min(h - 1, y + r + 1) * w + x] - t[Math.max(0, y - r) * w + x]; } }
+  return o;
+}
+const gblur = (a, w, h, r) => { const q = r / 1.7; return boxBlur(boxBlur(boxBlur(a, w, h, q), w, h, q), w, h, q); };
+
+// 境界の値だけから内側をなめらかに埋める (プッシュ・プル法)。ポアソン合成の代わり
+function pushPull(val, wt, w, h) {
+  const L = [{ v: val, w: wt, W: w, H: h }];
+  while (L[L.length - 1].W > 1 || L[L.length - 1].H > 1) {
+    const f = L[L.length - 1], W = Math.ceil(f.W / 2), H = Math.ceil(f.H / 2), v = new Float32Array(W * H), ww = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let sv = 0, sw = 0;
+      for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) { const X = 2 * x + dx, Y = 2 * y + dy; if (X < f.W && Y < f.H) { const i = Y * f.W + X; sv += f.v[i] * f.w[i]; sw += f.w[i]; } }
+      v[y * W + x] = sw > 0 ? sv / sw : 0; ww[y * W + x] = Math.min(1, sw); }
+    L.push({ v, w: ww, W, H });
+  }
+  for (let l = L.length - 2; l >= 0; l--) { const f = L[l], c = L[l + 1];
+    for (let y = 0; y < f.H; y++) for (let x = 0; x < f.W; x++) { const i = y * f.W + x; if (f.w[i] >= 1) continue;
+      const cx = Math.min(c.W - 1, Math.max(0, (x + 0.5) / 2 - 0.5)), cy = Math.min(c.H - 1, Math.max(0, (y + 0.5) / 2 - 0.5));
+      const x0 = Math.floor(cx), y0 = Math.floor(cy), x1 = Math.min(c.W - 1, x0 + 1), y1 = Math.min(c.H - 1, y0 + 1), fx = cx - x0, fy = cy - y0;
+      const cv = (c.v[y0 * c.W + x0] * (1 - fx) + c.v[y0 * c.W + x1] * fx) * (1 - fy) + (c.v[y1 * c.W + x0] * (1 - fx) + c.v[y1 * c.W + x1] * fx) * fy;
+      f.v[i] = f.v[i] * f.w[i] + cv * (1 - f.w[i]); }
+  }
+  return L[0].v;
 }
 
 function swapOne(out, dp, opt) {
   const W = out.width, H = out.height;
-  const dl = Delaunator.from(dp); const t = dl.triangles;
-  // 1) 1枚目の顔を三角形ごとに2枚目の顔の形へ変形
-  const wc = document.createElement("canvas"); wc.width = W; wc.height = H; const w = wc.getContext("2d");
-  for (let i = 0; i < t.length; i += 3) {
-    const ids = [t[i], t[i + 1], t[i + 2]]; const D = ids.map(k => dp[k]), S = ids.map(k => srcPts[k]);
-    const m = affine(S, D); if (!m) continue;
+  const ed = Math.hypot(dp[33][0] - dp[263][0], dp[33][1] - dp[263][1]);
+  const [bx0, by0, bx1, by1] = bboxOf(dp), pad = ed * 0.5;
+  const rx = Math.max(0, Math.floor(bx0 - pad)), ry = Math.max(0, Math.floor(by0 - pad));
+  const rw = Math.min(W, Math.ceil(bx1 + pad)) - rx, rh = Math.min(H, Math.ceil(by1 + pad)) - ry;
+  if (rw < 8 || rh < 8) return;
+  const N = rw * rh;
+
+  // 1) 1枚目の顔をメッシュの三角形ごとに、合成先の顔の形・向きへ変形
+  const wc = mk(rw, rh), w = wc.getContext("2d", { willReadFrequently: true });
+  const drawTri = ids => {
+    const D = ids.map(k => dp[k]), S = ids.map(k => srcPts[k]); const m = affine(S, D); if (!m) return;
     const cx = (D[0][0] + D[1][0] + D[2][0]) / 3, cy = (D[0][1] + D[1][1] + D[2][1]) / 3;
-    w.save(); w.beginPath();
-    D.forEach(([x, y], j) => { const dx = x - cx, dy = y - cy, L = Math.hypot(dx, dy) || 1, k = (L + 0.8) / L; j ? w.lineTo(cx + dx * k, cy + dy * k) : w.moveTo(cx + dx * k, cy + dy * k); });
-    w.closePath(); w.clip(); w.setTransform(...m); w.drawImage(srcC, 0, 0); w.restore();
+    w.save(); w.translate(-rx, -ry); w.beginPath();
+    D.forEach(([x, y], j) => { const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1, k = (l + 0.7) / l; j ? w.lineTo(cx + dx * k, cy + dy * k) : w.moveTo(cx + dx * k, cy + dy * k); });
+    w.closePath(); w.clip(); w.transform(...m); w.drawImage(srcC, 0, 0); w.restore();
+  };
+  const dl = Delaunator.from(dp); for (let i = 0; i < dl.triangles.length; i += 3) drawTri([dl.triangles[i], dl.triangles[i + 1], dl.triangles[i + 2]]); // 穴埋め用
+  for (const t of TRIS) drawTri(t);
+
+  // 2) パーツのマスク
+  const mc = mk(rw, rh), m = mc.getContext("2d", { willReadFrequently: true });
+  m.translate(-rx, -ry); m.fillStyle = "#fff";
+  const sel = ids => ids.map(k => dp[k]);
+  if (opt.skin) { poly(m, scaled(hull(sel(P.oval)), 0.93)); m.fill(); }
+  if (opt.eye) { for (const s of [P.eyeL, P.eyeR]) { poly(m, scaled(hull(sel(s)), 1.14)); m.fill(); } }
+  if (opt.nose) { poly(m, scaled(hull(sel(P.nose)), 1.18)); m.fill(); }
+  if (opt.mouth) { poly(m, scaled(hull(sel(P.mouth)), 1.35)); m.fill(); }
+  if (opt.keepMouth) { m.globalCompositeOperation = "destination-out"; poly(m, scaled(sel(P.inner), 1.05)); m.fill(); }
+
+  const ctx = out.getContext("2d", { willReadFrequently: true });
+  const T = ctx.getImageData(rx, ry, rw, rh).data, S = w.getImageData(0, 0, rw, rh).data, M = m.getImageData(0, 0, rw, rh).data;
+  const mask = new Float32Array(N); for (let i = 0; i < N; i++) mask[i] = (M[i * 4 + 3] / 255) * (S[i * 4 + 3] > 200 ? 1 : 0);
+
+  // 3) 色と明るさ: 1枚目の顔のディテールは残しつつ、ぼかした明暗は合成先のものに置き換える
+  const C = [0, 1, 2].map(c => { const a = new Float32Array(N); for (let i = 0; i < N; i++) { const s = S[i * 4 + 3] / 255; a[i] = S[i * 4 + c] * s + T[i * 4 + c] * (1 - s); } return a; });
+  if (opt.color) {
+    const r = Math.max(2, ed * 0.9);
+    for (let c = 0; c < 3; c++) {
+      const tc = new Float32Array(N); for (let i = 0; i < N; i++) tc[i] = T[i * 4 + c];
+      const bt = gblur(tc, rw, rh, r), bs = gblur(C[c], rw, rh, r);
+      for (let i = 0; i < N; i++) C[c][i] *= Math.min(1.5, Math.max(0.67, (bt[i] + 8) / (bs[i] + 8)));
+    }
   }
-  // 2) 顔の輪郭(凸包)を少し内側に縮めたマスクを、ぼかして作る
-  const hull = Array.from(dl.hull, k => dp[k]);
-  const hx = hull.reduce((s, p) => s + p[0], 0) / hull.length, hy = hull.reduce((s, p) => s + p[1], 0) / hull.length;
-  const k = opt.shrink, fw = Math.sqrt(area(dp));
-  const blur = fw * opt.feather / 100;
-  const mc = document.createElement("canvas"); mc.width = W; mc.height = H; const m = mc.getContext("2d");
-  m.beginPath(); hull.forEach(([x, y], j) => { const X = hx + (x - hx) * k - W * 2, Y = hy + (y - hy) * k; j ? m.lineTo(X, Y) : m.moveTo(X, Y); });
-  m.closePath(); m.fillStyle = "#fff";
-  if (blur > 0.5) { m.shadowColor = "#fff"; m.shadowBlur = blur; m.shadowOffsetX = W * 2; m.fill(); }
-  else { m.translate(W * 2, 0); m.fill(); }
-  // 3) 肌の色を合成先に合わせる (マスク内の平均・標準偏差を揃える)
-  if (opt.color) colorMatch(wc, out, mc, hull);
-  // 4) マスクで切り抜いて重ねる
-  w.globalCompositeOperation = "destination-in"; w.drawImage(mc, 0, 0); w.globalCompositeOperation = "source-over";
-  const o = out.getContext("2d"); o.globalAlpha = opt.opacity; o.drawImage(wc, 0, 0); o.globalAlpha = 1;
+
+  // 4) 境界のつなぎ目: マスクのすぐ外側で「合成先 - 変形後」の差を取り、内側へなめらかに広げて足す
+  const bin = new Uint8Array(N); for (let i = 0; i < N; i++) bin[i] = mask[i] > 0.5 ? 1 : 0;
+  const dil = gblur(Float32Array.from(bin), rw, rh, 3);
+  const wt = new Float32Array(N); for (let i = 0; i < N; i++) wt[i] = !bin[i] && dil[i] > 0.01 ? 1 : 0;
+  // 髪の毛などで差が極端な境界点は信用度を下げる (外れ値で明るいムラが出るのを防ぐ)
+  const raw = [0, 1, 2].map(c => { const v = new Float32Array(N); for (let i = 0; i < N; i++) if (wt[i]) v[i] = T[i * 4 + c] - C[c][i]; return v; });
+  for (let i = 0; i < N; i++) if (wt[i]) { const d = Math.abs(raw[0][i] + raw[1][i] + raw[2][i]) / 3; wt[i] = Math.exp(-((d / 28) ** 2)) + 0.002; }
+  const Dc = raw.map(v => { const out = pushPull(v, Float32Array.from(wt), rw, rh); for (let i = 0; i < N; i++) out[i] = Math.max(-45, Math.min(45, out[i])); return out; });
+
+  // 5) なじませて合成
+  const a = gblur(Float32Array.from(bin), rw, rh, Math.max(1, ed * opt.feather / 100));
+  const img = ctx.createImageData(rw, rh), o = img.data;
+  for (let i = 0; i < N; i++) { const al = Math.min(1, a[i] * 1.15) * opt.opacity * (bin[i] || a[i] > 0.02 ? 1 : 0);
+    for (let c = 0; c < 3; c++) o[i * 4 + c] = T[i * 4 + c] * (1 - al) + (C[c][i] + Dc[c][i]) * al;
+    o[i * 4 + 3] = 255; }
+  ctx.putImageData(img, rx, ry);
 }
 
-function colorMatch(wc, ref, mc, hull) {
-  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const [x, y] of hull) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(wc.width, Math.ceil(x1)); y1 = Math.min(wc.height, Math.ceil(y1));
-  const bw = x1 - x0, bh = y1 - y0; if (bw < 2 || bh < 2) return;
-  const wctx = wc.getContext("2d");
-  const A = wctx.getImageData(x0, y0, bw, bh), B = ref.getContext("2d").getImageData(x0, y0, bw, bh), M = mc.getContext("2d").getImageData(x0, y0, bw, bh).data;
-  const s = [0, 0, 0, 0, 0, 0], r = [0, 0, 0, 0, 0, 0]; let n = 0;
-  for (let i = 0; i < M.length; i += 4) if (M[i + 3] > 250) { n++; for (let c = 0; c < 3; c++) { const a = A.data[i + c], b = B.data[i + c]; s[c] += a; s[c + 3] += a * a; r[c] += b; r[c + 3] += b * b; } }
-  if (n < 50) return;
-  const k = [0, 1, 2].map(c => { const ms = s[c] / n, mr = r[c] / n, ss = Math.sqrt(Math.max(1, s[c + 3] / n - ms * ms)), sr = Math.sqrt(Math.max(1, r[c + 3] / n - mr * mr));
-    return [ms, mr, Math.min(2, Math.max(.5, sr / ss))]; });
-  const d = A.data; for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) d[i + c] = (d[i + c] - k[c][0]) * k[c][2] + k[c][1];
-  wctx.putImageData(A, x0, y0);
+function readOpt() {
+  const opt = { feather: +$("fe").value, opacity: $("op").value / 100, color: $("cc").checked, keepMouth: $("km").checked,
+    eye: $("pEye").checked, nose: $("pNose").checked, mouth: $("pMouth").checked, skin: $("pSkin").checked };
+  $("vFe").textContent = opt.feather; $("vOp").textContent = $("op").value + "%";
+  return opt;
 }
-
+let lastBlob = null, busy = false, again = false;
 async function render() {
-  const opt = { feather: +$("fe").value, opacity: $("op").value / 100, shrink: $("sh").value / 100, color: $("cc").checked };
-  $("vFe").textContent = opt.feather; $("vOp").textContent = $("op").value + "%"; $("vSh").textContent = $("sh").value + "%";
+  const opt = readOpt();
   const out = document.createElement("canvas"); out.width = dstC.width; out.height = dstC.height;
-  out.getContext("2d").drawImage(dstC, 0, 0);
-  for (const dp of dstFaces) swapOne(out, dp, opt);
-  const blob = await new Promise(r => out.toBlob(r, "image/jpeg", 0.92));
+  out.getContext("2d", { willReadFrequently: true }).drawImage(dstC, 0, 0);
+  if (opt.eye || opt.nose || opt.mouth || opt.skin) for (const dp of dstFaces) swapOne(out, dp, opt);
+  const blob = await new Promise(r => out.toBlob(r, "image/jpeg", 0.93));
   const img = $("out"); if (img.dataset.u) URL.revokeObjectURL(img.dataset.u);
   img.dataset.u = URL.createObjectURL(blob); img.src = img.dataset.u; lastBlob = blob;
 }
-let lastBlob = null, pending = false;
-for (const id of ["fe", "op", "sh", "cc"]) $(id).addEventListener("input", async () => {
-  if (!dstFaces || pending) return; pending = true; requestAnimationFrame(async () => { await render(); pending = false; });
-});
+async function rerender() {
+  if (!dstFaces || !srcPts) return;
+  if (busy) { again = true; return; }
+  busy = true; do { again = false; await new Promise(r => requestAnimationFrame(r)); await render(); } while (again); busy = false;
+}
+for (const id of ["fe", "op"]) $(id).addEventListener("change", rerender);
+for (const id of ["fe", "op"]) $(id).addEventListener("input", readOpt);
+for (const id of ["cc", "km", "pEye", "pNose", "pMouth", "pSkin"]) $(id).addEventListener("change", rerender);
+readOpt();
 
-// 保存ボタン (使える環境のみ表示)
 window.claude?.use?.("downloads").then(dl => {
   if (!dl) return; $("save").hidden = false; $("saveHint").textContent = "または画像を長押しして保存できます。";
   $("save").addEventListener("click", async () => {
